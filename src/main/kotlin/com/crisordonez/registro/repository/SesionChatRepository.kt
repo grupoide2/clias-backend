@@ -15,6 +15,9 @@ interface SesionChatRepository: CrudRepository<SesionChatEntity, Long> {
 
     fun findByPublicId(publicId: UUID): Optional<SesionChatEntity>
 
+    /** Sesión solo si pertenece a la cuenta autenticada (nombreUsuario = subject del JWT). */
+    fun findByPublicIdAndPacienteCuentaNombreUsuario(publicId: UUID, nombreUsuario: String): Optional<SesionChatEntity>
+
     fun findByExamenVphDispositivo(dispositivo: String): SesionChatEntity?
 
     fun findTopByPacienteCuentaPublicIdAndTipoOrderByInicioDesc(
