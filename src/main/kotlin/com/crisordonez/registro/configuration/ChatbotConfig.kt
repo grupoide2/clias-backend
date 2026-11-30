@@ -31,13 +31,17 @@ class ChatbotConfig(
     @Bean
     fun chatbotProperties(): ChatbotProperties = ChatbotProperties(url.trim(), apiKey.trim())
 
+    /**
+     * Cliente HTTP/1.1 (HttpURLConnection). No se usa el HttpClient del JDK: por defecto intenta
+     * HTTP/2 con "Upgrade: h2c" sobre http:// y el webhook de n8n nunca responde (la petición vence por timeout).
+     */
     @Bean("chatbotRestClient")
     fun chatbotRestClient(builder: RestClient.Builder): RestClient {
         val settings = ClientHttpRequestFactorySettings.defaults()
             .withConnectTimeout(connectTimeout)
             .withReadTimeout(readTimeout)
         return builder
-            .requestFactory(ClientHttpRequestFactoryBuilder.jdk().build(settings))
+            .requestFactory(ClientHttpRequestFactoryBuilder.simple().build(settings))
             .build()
     }
 }
