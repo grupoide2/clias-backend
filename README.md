@@ -75,11 +75,67 @@ storage/recursos/ Binarios subidos por el admin (NO versionado)
 backfills, borrado de constraints ni columnas generadas. El script consolidado e
 idempotente está en **clias-docs** → `dev/backend/migracion-metricas.md` (§ 0).
 
+## Chatbot RAG
+
+El backend hace de puente entre la app y el chatbot RAG, que es el workflow `CLIAS | C Chat API` de
+n8n (repo `clias-rag`). La app no llama a n8n directamente: la clave del chatbot queda en el servidor
+y se reutiliza el login JWT de la paciente.
+
+```
+POST /sesion-chat/chatbot/{sessionPublicId}/mensaje        (rol USER, Bearer JWT)
+{ "mensaje": "¿Duele hacerse el automuestreo?" }
+→ 200 { "respuesta", "detalle", "recurso", "ruta", "fuentes": [{ "tipo", "etiqueta", "url" }], "interaccionId" }
+```
+
+- `sessionPublicId` es el que devuelve `POST /sesion-chat/chatbot/inicio`. La sesión debe ser de tipo
+  `CHATBOT` y pertenecer a la usuaria autenticada; si no, responde 404.
+- `ruta`:
+  - `faq`: respuesta validada por expertas.
+  - `rag`: generada con fuentes.
+  - `fijo`: guardarraíl de crisis o violencia.
+  - `error`: falla interna del chatbot, con mensaje seguro.
+- `detalle` es el texto del botón "Más información". `recurso` es un archivo para `/archivo/nombre/{nombre}`.
+- Errores:
+  - `400`: mensaje vacío o de más de 1000 caracteres.
+  - `404`: sesión inexistente o ajena.
+  - `503`: chatbot caído, timeout o sin configurar. La respuesta trae un mensaje seguro que la app puede mostrar.
+- Privacidad: a n8n solo viajan el `publicId` de la sesión (UUID aleatorio) y el texto. Nunca el teléfono,
+  la cédula, el nombre, el `publicId` de la cuenta ni el JWT. El texto de los mensajes no se escribe en los logs.
+
+Configuración (`application.properties`, por variables de entorno):
+
+| Variable | Por defecto | Uso |
+| --- | --- | --- |
+| `CHATBOT_URL` | `http://localhost:5678/webhook/clias/chat` | Webhook del workflow C |
+| `CHATBOT_API_KEY` | (vacía → 503) | Valor de la credencial "CLIAS Chat API key" de n8n |
+| `CHATBOT_CONNECT_TIMEOUT` | `5s` | |
+| `CHATBOT_READ_TIMEOUT` | `90s` | En local, con el LLM en CPU, usar `300s` |
+
+El cliente usa HTTP/1.1 a propósito. El `HttpClient` del JDK intenta HTTP/2 (`Upgrade: h2c`) sobre
+`http://` y el webhook de n8n nunca responde.
+
+Prueba local:
+1. Levantar el entorno de `clias-rag` con el workflow C publicado.
+2. Levantar una base propia para el backend. **No** usar `localhost:5433`, que es el Postgres del RAG.
+3. Arrancar el backend:
+
+```bash
+docker run -d --name clias-backend-db -e POSTGRES_PASSWORD=postgres \
+  -p 127.0.0.1:5434:5432 -v clias-backend-dbdata:/var/lib/postgresql/data postgres:17
+SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5434/postgres \
+CHATBOT_API_KEY=<CHAT_API_KEY del .env de clias-rag> CHATBOT_READ_TIMEOUT=300s \
+./mvnw spring-boot:run
+```
+
+Pruebas unitarias del puente (no necesitan base de datos):
+`./mvnw test -Dtest=ChatbotServiceTest -Dsurefire.failIfNoSpecifiedTests=false`.
+
 ## Relación con el resto de CLIAS
 
 ```
 clias-app      consume esta API (JWT de paciente)
 clias-admin    consume esta API (JWT de admin)
 clias-chatbot  el backend registra sus métricas de uso
+clias-rag      chatbot RAG en n8n; el backend le reenvía los mensajes (POST /sesion-chat/chatbot/{id}/mensaje)
 clias-docs     documenta endpoints, modelo de datos y migraciones
 ```
