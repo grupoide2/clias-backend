@@ -28,6 +28,14 @@ spring.servlet.multipart.max-request-size=60MB
 # --- Recursos multimedia subidos por el admin ---
 app.recursos.dir=storage/recursos
 
+# --- Chatbot RAG (workflow "CLIAS | C Chat API" de n8n) ---
+# URL del webhook y clave X-API-Key (credencial "CLIAS Chat API key" en n8n). Sin ellas el endpoint
+# POST /sesion-chat/chatbot/{id}/mensaje responde 503. read-timeout: 90s con GPU; en local con CPU, 300s.
+app.chatbot.url=${CHATBOT_URL:http://localhost:5678/webhook/clias/chat}
+app.chatbot.api-key=${CHATBOT_API_KEY:}
+app.chatbot.connect-timeout=${CHATBOT_CONNECT_TIMEOUT:5s}
+app.chatbot.read-timeout=${CHATBOT_READ_TIMEOUT:90s}
+
 server.servlet.encoding.charset=utf-8
 server.servlet.encoding.enabled=true
 server.servlet.encoding.force=true

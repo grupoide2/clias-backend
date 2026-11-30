@@ -11,6 +11,11 @@ services:
       SPRING_DATASOURCE_USERNAME: postgres
       SPRING_DATASOURCE_PASSWORD: postgres
       TZ: America/Guayaquil
+      # Chatbot RAG (n8n). Definir en el .env del servidor (no en git):
+      # CHATBOT_URL=https://<n8n>/webhook/clias/chat y CHATBOT_API_KEY=<clave de la credencial "CLIAS Chat API key">
+      CHATBOT_URL: ${CHATBOT_URL:-}
+      CHATBOT_API_KEY: ${CHATBOT_API_KEY:-}
+      CHATBOT_READ_TIMEOUT: ${CHATBOT_READ_TIMEOUT:-90s}
     ports:
       - "127.0.0.1:9001:9001"
     volumes:
