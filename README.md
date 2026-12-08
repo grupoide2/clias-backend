@@ -114,18 +114,28 @@ Configuración (`application.properties`, por variables de entorno):
 El cliente usa HTTP/1.1 a propósito. El `HttpClient` del JDK intenta HTTP/2 (`Upgrade: h2c`) sobre
 `http://` y el webhook de n8n nunca responde.
 
-Prueba local:
-1. Levantar el entorno de `clias-rag` con el workflow C publicado.
-2. Levantar una base propia para el backend. **No** usar `localhost:5433`, que es el Postgres del RAG.
-3. Arrancar el backend:
+Las variables se pueden dejar en un archivo `.env` en la raíz del proyecto (no va a git ni a la imagen).
+`application.properties` lo importa con `spring.config.import=optional:file:.env[.properties]` al correr
+con el IDE o `mvnw`, y `docker compose` lo lee en el servidor.
 
-```bash
-docker run -d --name clias-backend-db -e POSTGRES_PASSWORD=postgres \
-  -p 127.0.0.1:5434:5432 -v clias-backend-dbdata:/var/lib/postgresql/data postgres:17
-SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5434/postgres \
-CHATBOT_API_KEY=<CHAT_API_KEY del .env de clias-rag> CHATBOT_READ_TIMEOUT=300s \
-./mvnw spring-boot:run
-```
+Prueba local (backend en el equipo, chatbot en el n8n del servidor GPU):
+1. Levantar una base propia para el backend. **No** usar `localhost:5433`, que es el Postgres del RAG:
+
+   ```bash
+   docker run -d --name clias-backend-db -e POSTGRES_PASSWORD=postgres \
+     -p 127.0.0.1:5434:5432 -v clias-backend-dbdata:/var/lib/postgresql/data postgres:17
+   ```
+
+2. Crear `.env` en la raíz:
+
+   ```
+   CHATBOT_URL=https://telemedicina.ucuenca.edu.ec/cediaia/n8n/webhook/clias/chat
+   CHATBOT_API_KEY=<valor de la credencial "CLIAS Chat API key">
+   SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5434/postgres
+   ```
+
+3. Arrancar el backend (`./mvnw spring-boot:run` o desde el IDE) y probar con una cuenta de paciente:
+   `POST /usuarios/autenticar` → `POST /sesion-chat/chatbot/inicio` → `POST /sesion-chat/chatbot/{id}/mensaje`.
 
 Pruebas unitarias del puente (no necesitan base de datos):
 `./mvnw test -Dtest=ChatbotServiceTest -Dsurefire.failIfNoSpecifiedTests=false`.

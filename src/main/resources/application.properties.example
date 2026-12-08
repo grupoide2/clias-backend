@@ -1,4 +1,8 @@
 server.port=9001
+# Variables locales (CHATBOT_URL, CHATBOT_API_KEY, SPRING_DATASOURCE_URL…) desde .env en la raíz del
+# proyecto al correr con el IDE o mvnw. Opcional: en el servidor el .env no entra en la imagen y
+# docker compose pasa las variables de entorno, que tienen prioridad.
+spring.config.import=optional:file:.env[.properties]
 
 # --- Base de datos (completar con valores propios; NO versionar el archivo real) ---
 spring.datasource.url=${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5433/postgres}
