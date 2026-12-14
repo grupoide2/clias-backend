@@ -1,0 +1,242 @@
+package com.crisordonez.registro.service
+
+import com.crisordonez.registro.configuration.ChatbotProperties
+import com.crisordonez.registro.model.dtos.CambioActivoN8nRequest
+import com.crisordonez.registro.model.dtos.DocumentoN8n
+import com.crisordonez.registro.model.dtos.ErrorDocumentoN8n
+import com.crisordonez.registro.model.dtos.SubidaDocumentoN8n
+import com.crisordonez.registro.model.entities.AuditoriaBaseConocimientoEntity
+import com.crisordonez.registro.model.errors.BadRequestException
+import com.crisordonez.registro.model.errors.ConflictException
+import com.crisordonez.registro.model.errors.NotFoundException
+import com.crisordonez.registro.model.errors.ServicioNoDisponibleException
+import com.crisordonez.registro.model.requests.CambioActivoDocumentoRequest
+import com.crisordonez.registro.model.requests.SubidaDocumentoRequest
+import com.crisordonez.registro.model.responses.AuditoriaBaseConocimientoResponse
+import com.crisordonez.registro.model.responses.DocumentoConocimientoResponse
+import com.crisordonez.registro.model.responses.SubidaDocumentoResponse
+import com.crisordonez.registro.repository.AuditoriaBaseConocimientoRepository
+import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import org.slf4j.LoggerFactory
+import org.springframework.beans.factory.annotation.Qualifier
+import org.springframework.core.io.ByteArrayResource
+import org.springframework.http.HttpEntity
+import org.springframework.http.HttpHeaders
+import org.springframework.http.HttpStatusCode
+import org.springframework.http.MediaType
+import org.springframework.util.LinkedMultiValueMap
+import org.springframework.stereotype.Service
+import org.springframework.web.client.RestClient
+import org.springframework.web.client.RestClientException
+import org.springframework.web.multipart.MultipartFile
+import java.text.Normalizer
+
+/**
+ * Panel "Base de conocimiento": el equipo de salud sube guías ya validadas y las activa o desactiva.
+ * Los documentos viven en clias_rag y los procesa n8n (workflows E y F); aquí se valida, se reenvía
+ * con la API key y se registra quién hizo qué.
+ */
+@Service
+class BaseConocimientoService(
+    @Qualifier("chatbotRestClient") private val restClient: RestClient,
+    private val propiedades: ChatbotProperties,
+    private val auditoria: AuditoriaBaseConocimientoRepository,
+    private val objectMapper: ObjectMapper = jacksonObjectMapper()
+) : BaseConocimientoServiceInterface {
+
+    private val log = LoggerFactory.getLogger(this.javaClass)
+
+    companion object {
+        const val MAX_BYTES = 30L * 1024 * 1024
+        const val NO_DISPONIBLE = "La base de conocimiento no está disponible en este momento. Inténtalo de nuevo en unos minutos."
+        private val ESTADOS = setOf("procesando", "listo", "error")
+
+        /** Nombre seguro y estable: sin carpetas, sin tildes, solo [A-Za-z0-9._-], extensión .pdf. */
+        fun nombreSeguro(original: String?): String {
+            val base = (original ?: "").substringAfterLast('/').substringAfterLast('\\').trim()
+            val sinTildes = Normalizer.normalize(base, Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
+            val sinExtension = sinTildes.replace(Regex("(?i)\\.pdf$"), "")
+            val limpio = sinExtension.replace(Regex("[^A-Za-z0-9._-]+"), "_").trim('_', '.').take(150)
+            return if (limpio.isEmpty()) "" else "$limpio.pdf"
+        }
+    }
+
+    override fun listar(): List<DocumentoConocimientoResponse> {
+        verificarConfiguracion()
+        val documentos = try {
+            restClient.get()
+                .uri(propiedades.documentosUrl)
+                .header("X-API-Key", propiedades.apiKey)
+                .accept(MediaType.APPLICATION_JSON)
+                .retrieve()
+                .body(Array<DocumentoN8n>::class.java)
+        } catch (ex: RestClientException) {
+            log.warn("Base de conocimiento: no se pudo listar - ${ex.javaClass.simpleName}: ${ex.message?.take(200)}")
+            throw ServicioNoDisponibleException(NO_DISPONIBLE)
+        }
+        return documentos.orEmpty().mapNotNull { it.aRespuesta() }
+    }
+
+    override fun subir(archivo: MultipartFile?, request: SubidaDocumentoRequest, usuario: String): SubidaDocumentoResponse {
+        verificarConfiguracion()
+        if (archivo == null || archivo.isEmpty) throw BadRequestException("Adjunta el PDF de la guía")
+        if (archivo.size > MAX_BYTES) throw BadRequestException("El PDF no puede superar ${MAX_BYTES / (1024 * 1024)} MB")
+        val bytes = archivo.bytes
+        if (bytes.size < 5 || String(bytes, 0, 5, Charsets.US_ASCII) != "%PDF-") {
+            throw BadRequestException("El archivo no es un PDF válido")
+        }
+        val nombre = nombreSeguro(archivo.originalFilename)
+        if (nombre.isEmpty()) throw BadRequestException("El nombre del archivo no es válido")
+
+        val titulo = request.titulo?.trim().orEmpty()
+        val fuente = request.fuente?.trim().orEmpty()
+        val nivel = request.nivelAutoridad ?: 3
+        val errores = buildList {
+            if (titulo.isEmpty()) add("el título es obligatorio")
+            if (titulo.length > 300) add("el título no puede superar 300 caracteres")
+            if (fuente.isEmpty()) add("el organismo (fuente) es obligatorio")
+            if (nivel !in 1..4) add("el nivel de autoridad debe estar entre 1 y 4")
+            request.anio?.let { if (it !in 1950..2100) add("el año no es válido") }
+            if (request.confirmaValidacion != true) add("confirma que el equipo de salud validó el documento")
+        }
+        if (errores.isNotEmpty()) throw BadRequestException(errores.joinToString("; ").replaceFirstChar { it.uppercase() })
+
+        val partes = LinkedMultiValueMap<String, Any>().apply {
+            val pdf = object : ByteArrayResource(bytes) { override fun getFilename() = nombre }
+            add("archivo", HttpEntity(pdf, HttpHeaders().apply { contentType = MediaType.APPLICATION_PDF }))
+            texto("titulo", titulo)
+            texto("fuente", fuente)
+            texto("nivel_autoridad", nivel.toString())
+            texto("subido_por", usuario)
+            request.anio?.let { texto("anio", it.toString()) }
+            request.tipo?.trim()?.takeIf { it.isNotEmpty() }?.let { texto("tipo", it) }
+            request.url?.trim()?.takeIf { it.isNotEmpty() }?.let { texto("url", it) }
+        }
+
+        val subida = intercambiar("subir $nombre") {
+            restClient.post()
+                .uri(propiedades.documentosUrl)
+                .header("X-API-Key", propiedades.apiKey)
+                .contentType(MediaType.MULTIPART_FORM_DATA)
+                .body(partes)
+        }
+        when {
+            subida.status.is2xxSuccessful -> Unit
+            subida.status.value() == 409 -> {
+                val existente = leer(subida.cuerpo, ErrorDocumentoN8n::class.java)?.archivoExistente
+                throw ConflictException("Este PDF ya está cargado" + (existente?.let { " como \"$it\"" } ?: ""))
+            }
+            subida.status.value() == 400 -> throw BadRequestException(
+                "n8n rechazó el documento: " + (leer(subida.cuerpo, ErrorDocumentoN8n::class.java)?.detalles
+                    ?.joinToString("; ") ?: "datos inválidos")
+            )
+            // El fragmentado falla si el PDF no tiene texto (escaneado): n8n responde 500.
+            subida.status.is5xxServerError -> throw BadRequestException(
+                "No se pudo procesar el PDF. Verifica que tenga texto seleccionable (no escaneado)."
+            )
+            else -> throw ServicioNoDisponibleException(NO_DISPONIBLE)
+        }
+        val r = leer(subida.cuerpo, SubidaDocumentoN8n::class.java)
+
+        registrar(usuario, "SUBIR", nombre, titulo,
+            "fuente=$fuente; nivel=$nivel; páginas=${r?.paginas}; fragmentos=${r?.fragmentos}")
+        log.info("Base de conocimiento: $usuario subió $nombre (${r?.paginas} páginas, ${r?.fragmentos} fragmentos)")
+        return SubidaDocumentoResponse(
+            archivo = nombre,
+            titulo = titulo,
+            paginas = r?.paginas,
+            fragmentos = r?.fragmentos,
+            mensaje = "Documento recibido. Se está procesando; estará disponible para el chat en unos minutos."
+        )
+    }
+
+    override fun cambiarActivo(request: CambioActivoDocumentoRequest, usuario: String): DocumentoConocimientoResponse {
+        verificarConfiguracion()
+        val archivo = request.archivo?.trim().orEmpty()
+        val activo = request.activo ?: throw BadRequestException("Indica si el documento queda activo")
+        if (archivo.isEmpty()) throw BadRequestException("Indica el archivo del documento")
+
+        val cambio = intercambiar("cambiar activo de $archivo") {
+            restClient.post()
+                .uri(propiedades.documentosUrl + "/activo")
+                .header("X-API-Key", propiedades.apiKey)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(CambioActivoN8nRequest(archivo, activo))
+        }
+        when {
+            cambio.status.is2xxSuccessful -> Unit
+            cambio.status.value() == 404 -> throw NotFoundException("No existe el documento \"$archivo\"")
+            cambio.status.value() == 400 -> throw BadRequestException("Datos inválidos para cambiar el documento")
+            else -> throw ServicioNoDisponibleException(NO_DISPONIBLE)
+        }
+        val titulo = leer(cambio.cuerpo, DocumentoN8n::class.java)?.titulo
+        registrar(usuario, if (activo) "ACTIVAR" else "DESACTIVAR", archivo, titulo, null)
+        log.info("Base de conocimiento: $usuario ${if (activo) "activó" else "desactivó"} $archivo")
+
+        return listar().firstOrNull { it.archivo == archivo }
+            ?: throw NotFoundException("No existe el documento \"$archivo\"")
+    }
+
+    override fun historial(): List<AuditoriaBaseConocimientoResponse> =
+        auditoria.findTop100ByOrderByFechaDesc().map {
+            AuditoriaBaseConocimientoResponse(it.fecha, it.usuario, it.accion, it.archivo, it.titulo, it.detalle)
+        }
+
+    // ------------------------------------------------------------------------------------------
+
+    private class Respuesta(val status: HttpStatusCode, val cuerpo: String)
+
+    /** Ejecuta la petición sin lanzar por códigos 4xx/5xx: el llamador decide según el código. */
+    private fun intercambiar(que: String, peticion: () -> RestClient.RequestBodySpec): Respuesta = try {
+        peticion().exchange { _, res ->
+            Respuesta(res.statusCode, res.body.readAllBytes().toString(Charsets.UTF_8))
+        } ?: throw ServicioNoDisponibleException(NO_DISPONIBLE)
+    } catch (ex: RestClientException) {
+        log.warn("Base de conocimiento: no se pudo $que - ${ex.javaClass.simpleName}: ${ex.message?.take(200)}")
+        throw ServicioNoDisponibleException(NO_DISPONIBLE)
+    }
+
+    /** Campo de texto en UTF-8 (títulos con tildes). */
+    private fun LinkedMultiValueMap<String, Any>.texto(nombre: String, valor: String) {
+        add(nombre, HttpEntity(valor, HttpHeaders().apply { contentType = MediaType("text", "plain", Charsets.UTF_8) }))
+    }
+
+    private fun <T> leer(json: String, tipo: Class<T>): T? =
+        runCatching { objectMapper.readValue(json, tipo) }.getOrNull()
+
+    private fun verificarConfiguracion() {
+        if (!propiedades.documentosConfigurado) {
+            log.error("Base de conocimiento sin configurar: falta CHATBOT_URL (o CHATBOT_DOCUMENTOS_URL) o CHATBOT_API_KEY")
+            throw ServicioNoDisponibleException(NO_DISPONIBLE)
+        }
+    }
+
+    private fun registrar(usuario: String, accion: String, archivo: String, titulo: String?, detalle: String?) {
+        auditoria.save(AuditoriaBaseConocimientoEntity(
+            usuario = usuario.take(100), accion = accion, archivo = archivo.take(255),
+            titulo = titulo?.take(500), detalle = detalle
+        ))
+    }
+
+    private fun DocumentoN8n.aRespuesta(): DocumentoConocimientoResponse? {
+        val archivo = archivo ?: return null
+        return DocumentoConocimientoResponse(
+            archivo = archivo,
+            titulo = titulo ?: archivo,
+            fuente = fuente,
+            anio = anio,
+            tipo = tipo,
+            nivelAutoridad = nivelAutoridad,
+            url = url,
+            activo = activo ?: true,
+            estado = estado?.takeIf { it in ESTADOS } ?: "procesando",
+            error = error,
+            fragmentos = fragmentos ?: 0,
+            paginas = paginas,
+            subidoPor = subidoPor,
+            creadoEn = creadoEn,
+            actualizadoEn = actualizadoEn
+        )
+    }
+}
