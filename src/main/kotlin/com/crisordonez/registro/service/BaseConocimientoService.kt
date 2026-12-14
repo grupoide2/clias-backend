@@ -52,6 +52,43 @@ class BaseConocimientoService(
         const val NO_DISPONIBLE = "La base de conocimiento no está disponible en este momento. Inténtalo de nuevo en unos minutos."
         private val ESTADOS = setOf("procesando", "listo", "error")
 
+        /** Hasta dónde se busca el inicio del PDF (la especificación tolera basura antes, hasta 1 KB). */
+        private const val MAX_PREFIJO = 4096
+
+        /**
+         * El PDF dentro del archivo, o null si no hay uno. Algunos PDF descargados de revistas quedan
+         * "envueltos" en una petición multipart guardada (--Boundary… antes de %PDF- y después de %%EOF):
+         * los visores los abren, pero la extracción de texto puede fallar. Se envía solo de %PDF- al
+         * último %%EOF. Las posiciones internas del PDF (xref) no cambian: son relativas a %PDF-.
+         */
+        fun extraerPdf(bytes: ByteArray): ByteArray? {
+            val inicio = indiceDe(bytes, "%PDF-".toByteArray(), 0, minOf(bytes.size, MAX_PREFIJO))
+            if (inicio < 0) return null
+            val eof = "%%EOF".toByteArray()
+            var fin = bytes.size
+            val ultimoEof = ultimoIndiceDe(bytes, eof, inicio)
+            if (ultimoEof >= 0) {
+                fin = ultimoEof + eof.size
+                if (fin < bytes.size && bytes[fin] == '\r'.code.toByte()) fin++
+                if (fin < bytes.size && bytes[fin] == '\n'.code.toByte()) fin++
+            }
+            return if (inicio == 0 && fin == bytes.size) bytes else bytes.copyOfRange(inicio, fin)
+        }
+
+        private fun indiceDe(b: ByteArray, patron: ByteArray, desde: Int, hasta: Int): Int {
+            for (i in desde..hasta - patron.size) {
+                if (patron.indices.all { b[i + it] == patron[it] }) return i
+            }
+            return -1
+        }
+
+        private fun ultimoIndiceDe(b: ByteArray, patron: ByteArray, minimo: Int): Int {
+            for (i in b.size - patron.size downTo minimo) {
+                if (patron.indices.all { b[i + it] == patron[it] }) return i
+            }
+            return -1
+        }
+
         /** Nombre seguro y estable: sin carpetas, sin tildes, solo [A-Za-z0-9._-], extensión .pdf. */
         fun nombreSeguro(original: String?): String {
             val base = (original ?: "").substringAfterLast('/').substringAfterLast('\\').trim()
@@ -82,10 +119,7 @@ class BaseConocimientoService(
         verificarConfiguracion()
         if (archivo == null || archivo.isEmpty) throw BadRequestException("Adjunta el PDF de la guía")
         if (archivo.size > MAX_BYTES) throw BadRequestException("El PDF no puede superar ${MAX_BYTES / (1024 * 1024)} MB")
-        val bytes = archivo.bytes
-        if (bytes.size < 5 || String(bytes, 0, 5, Charsets.US_ASCII) != "%PDF-") {
-            throw BadRequestException("El archivo no es un PDF válido")
-        }
+        val bytes = extraerPdf(archivo.bytes) ?: throw BadRequestException("El archivo no es un PDF válido")
         val nombre = nombreSeguro(archivo.originalFilename)
         if (nombre.isEmpty()) throw BadRequestException("El nombre del archivo no es válido")
 

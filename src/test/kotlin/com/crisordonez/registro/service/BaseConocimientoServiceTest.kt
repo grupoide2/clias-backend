@@ -83,6 +83,18 @@ class BaseConocimientoServiceTest {
     }
 
     @Test
+    fun `extrae el PDF de un archivo envuelto en multipart y rechaza lo que no es PDF`() {
+        val pdfReal = "%PDF-1.7\n1 0 obj\nstartxref\n123\n%%EOF\n"
+        val envuelto = "--Boundary_152\r\nContent-Type: application/octet-stream\r\n\r\n$pdfReal\r\n--Boundary_152--\r\n"
+        assertEquals(pdfReal, String(BaseConocimientoService.extraerPdf(envuelto.toByteArray())!!))
+        // Un PDF normal se devuelve tal cual (mismo arreglo, sin copiar).
+        val normal = pdfReal.toByteArray()
+        assertTrue(BaseConocimientoService.extraerPdf(normal) === normal)
+        assertEquals(null, BaseConocimientoService.extraerPdf("no es un pdf".toByteArray()))
+        assertEquals(null, BaseConocimientoService.extraerPdf(("x".repeat(5000) + pdfReal).toByteArray()))
+    }
+
+    @Test
     fun `lista los documentos con la API key y normaliza el estado`() {
         servidor.expect(requestTo("$base/documentos"))
             .andExpect(method(HttpMethod.GET))
