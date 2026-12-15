@@ -85,6 +85,17 @@ class BaseConocimientoService(
             return -1
         }
 
+        /**
+         * Página "Web Page Blocked!" del firewall institucional (no viene de n8n): devuelve
+         * (Attack ID, Message ID) para que el administrador de red pueda ubicar el evento.
+         */
+        fun bloqueoFirewall(cuerpo: String): Pair<String, String>? {
+            if (!cuerpo.contains("Web Page Blocked", ignoreCase = true)) return null
+            val ataque = Regex("Attack ID:\\s*(\\d+)").find(cuerpo)?.groupValues?.get(1) ?: "?"
+            val mensaje = Regex("Message ID:\\s*(\\d+)").find(cuerpo)?.groupValues?.get(1) ?: "?"
+            return ataque to mensaje
+        }
+
         /** Nombre seguro y estable: sin carpetas, sin tildes, solo [A-Za-z0-9._-], extensión .pdf. */
         fun nombreSeguro(original: String?): String {
             val base = (original ?: "").substringAfterLast('/').substringAfterLast('\\').trim()
@@ -153,6 +164,14 @@ class BaseConocimientoService(
         }
         if (!subida.status.is2xxSuccessful) {
             log.warn("Base de conocimiento: n8n respondió ${subida.status.value()} al subir $nombre - ${subida.cuerpo.take(300)}")
+        }
+        bloqueoFirewall(subida.cuerpo)?.let { (ataque, mensaje) ->
+            log.error("Base de conocimiento: el firewall institucional bloqueó la subida de $nombre " +
+                "(Attack ID $ataque, Message ID $mensaje). Hace falta una excepción para el webhook de documentos.")
+            throw ServicioNoDisponibleException(
+                "El firewall de la universidad bloqueó la subida de este PDF (Attack ID $ataque, Message ID $mensaje). " +
+                "Pide al administrador de red una excepción para el webhook de documentos del chatbot."
+            )
         }
         when {
             subida.status.is2xxSuccessful -> Unit

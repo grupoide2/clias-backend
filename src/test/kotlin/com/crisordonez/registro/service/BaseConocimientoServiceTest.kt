@@ -170,6 +170,18 @@ class BaseConocimientoServiceTest {
     }
 
     @Test
+    fun `si el firewall institucional bloquea la subida se dice con sus identificadores`() {
+        servidor.expect(requestTo("$base/documentos"))
+            .andRespond(withStatus(HttpStatus.INTERNAL_SERVER_ERROR).contentType(MediaType.TEXT_HTML).body(
+                "<html><body>Web Page Blocked! The page cannot be displayed. URL: x Client IP: 1.2.3.4 " +
+                "Attack ID: 20000008 Message ID: 001061152431</body></html>"))
+        val ex = assertThrows<ServicioNoDisponibleException> { servicio().subir(archivo(), request(), usuario) }
+        assertTrue(ex.message.contains("firewall"))
+        assertTrue(ex.message.contains("20000008") && ex.message.contains("001061152431"))
+        verify(auditoria, never()).save(any())
+    }
+
+    @Test
     fun `si n8n no puede procesar el PDF se explica que puede estar escaneado`() {
         servidor.expect(requestTo("$base/documentos"))
             .andRespond(withStatus(HttpStatus.INTERNAL_SERVER_ERROR))
