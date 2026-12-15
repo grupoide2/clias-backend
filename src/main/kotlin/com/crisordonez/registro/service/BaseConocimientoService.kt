@@ -20,12 +20,8 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Qualifier
-import org.springframework.core.io.ByteArrayResource
-import org.springframework.http.HttpEntity
-import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatusCode
 import org.springframework.http.MediaType
-import org.springframework.util.LinkedMultiValueMap
 import org.springframework.stereotype.Service
 import org.springframework.web.client.RestClient
 import org.springframework.web.client.RestClientException
@@ -136,24 +132,27 @@ class BaseConocimientoService(
         }
         if (errores.isNotEmpty()) throw BadRequestException(errores.joinToString("; ").replaceFirstChar { it.uppercase() })
 
-        val partes = LinkedMultiValueMap<String, Any>().apply {
-            val pdf = object : ByteArrayResource(bytes) { override fun getFilename() = nombre }
-            add("archivo", HttpEntity(pdf, HttpHeaders().apply { contentType = MediaType.APPLICATION_PDF }))
-            texto("titulo", titulo)
-            texto("fuente", fuente)
-            texto("nivel_autoridad", nivel.toString())
-            texto("subido_por", usuario)
-            request.anio?.let { texto("anio", it.toString()) }
-            request.tipo?.trim()?.takeIf { it.isNotEmpty() }?.let { texto("tipo", it) }
-            request.url?.trim()?.takeIf { it.isNotEmpty() }?.let { texto("url", it) }
-        }
+        val campos = buildList {
+            add("titulo" to titulo)
+            add("fuente" to fuente)
+            add("nivel_autoridad" to nivel.toString())
+            add("subido_por" to usuario)
+            request.anio?.let { add("anio" to it.toString()) }
+            request.tipo?.trim()?.takeIf { it.isNotEmpty() }?.let { add("tipo" to it) }
+            request.url?.trim()?.takeIf { it.isNotEmpty() }?.let { add("url" to it) }
+        }.map { (k, v) -> k to v.replace(Regex("[\\r\\n]+"), " ") }
+        val limite = "----clias" + java.util.UUID.randomUUID().toString().replace("-", "")
+        val cuerpo = multipart(limite, campos, nombre, bytes)
 
         val subida = intercambiar("subir $nombre") {
             restClient.post()
                 .uri(propiedades.documentosUrl)
                 .header("X-API-Key", propiedades.apiKey)
-                .contentType(MediaType.MULTIPART_FORM_DATA)
-                .body(partes)
+                .contentType(MediaType.parseMediaType("multipart/form-data; boundary=$limite"))
+                .body(cuerpo)
+        }
+        if (!subida.status.is2xxSuccessful) {
+            log.warn("Base de conocimiento: n8n respondió ${subida.status.value()} al subir $nombre - ${subida.cuerpo.take(300)}")
         }
         when {
             subida.status.is2xxSuccessful -> Unit
@@ -231,9 +230,22 @@ class BaseConocimientoService(
         throw ServicioNoDisponibleException(NO_DISPONIBLE)
     }
 
-    /** Campo de texto en UTF-8 (títulos con tildes). */
-    private fun LinkedMultiValueMap<String, Any>.texto(nombre: String, valor: String) {
-        add(nombre, HttpEntity(valor, HttpHeaders().apply { contentType = MediaType("text", "plain", Charsets.UTF_8) }))
+    /**
+     * Cuerpo multipart armado a mano, como lo envía un navegador: los campos de texto van SIN
+     * Content-Type (en UTF-8). Con Content-Type, el webhook de n8n los toma como archivos y llegan
+     * vacíos; el conversor de Spring se lo agrega a cada parte, por eso no se usa.
+     */
+    private fun multipart(limite: String, campos: List<Pair<String, String>>, archivo: String, pdf: ByteArray): ByteArray {
+        val salida = java.io.ByteArrayOutputStream(pdf.size + 2048)
+        fun escribir(s: String) = salida.write(s.toByteArray(Charsets.UTF_8))
+        for ((nombre, valor) in campos) {
+            escribir("--$limite\r\nContent-Disposition: form-data; name=\"$nombre\"\r\n\r\n$valor\r\n")
+        }
+        escribir("--$limite\r\nContent-Disposition: form-data; name=\"archivo\"; filename=\"$archivo\"\r\n")
+        escribir("Content-Type: application/pdf\r\n\r\n")
+        salida.write(pdf)
+        escribir("\r\n--$limite--\r\n")
+        return salida.toByteArray()
     }
 
     private fun <T> leer(json: String, tipo: Class<T>): T? =

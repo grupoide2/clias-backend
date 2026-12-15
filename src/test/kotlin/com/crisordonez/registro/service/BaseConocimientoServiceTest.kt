@@ -127,9 +127,11 @@ class BaseConocimientoServiceTest {
             .andExpect { req ->
                 val cuerpo = (req as org.springframework.mock.http.client.MockClientHttpRequest).bodyAsString
                 assertTrue(cuerpo.contains("filename=\"Guia_de_Automuestreo_2026.pdf\""), cuerpo)
-                assertTrue(cuerpo.contains("name=\"subido_por\""))
-                assertTrue(cuerpo.contains(usuario))
-                assertTrue(cuerpo.contains("Guía de automuestreo"))   // UTF-8 en los campos de texto
+                // Campos de texto SIN Content-Type: si lo llevan, el webhook de n8n los toma como archivos.
+                assertTrue(cuerpo.contains("name=\"subido_por\"\r\n\r\n$usuario\r\n"), cuerpo)
+                assertTrue(cuerpo.contains("name=\"titulo\"\r\n\r\nGuía de automuestreo\r\n"))   // UTF-8
+                assertFalse(cuerpo.contains("text/plain"))
+                assertTrue(cuerpo.contains("Content-Type: application/pdf\r\n\r\n%PDF-"))
             }
             .andRespond(withStatus(HttpStatus.ACCEPTED).contentType(MediaType.APPLICATION_JSON).body(
                 """{"aceptado":true,"archivo":"Guia_de_Automuestreo_2026.pdf","paginas":12,"fragmentos":30}"""))
