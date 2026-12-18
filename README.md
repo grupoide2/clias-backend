@@ -140,6 +140,24 @@ Prueba local (backend en el equipo, chatbot en el n8n del servidor GPU):
 Pruebas unitarias del puente (no necesitan base de datos):
 `./mvnw test -Dtest=ChatbotServiceTest -Dsurefire.failIfNoSpecifiedTests=false`.
 
+## Base de conocimiento del chatbot (panel del admin)
+
+El equipo de salud sube desde `clias-admin` guías **ya validadas** (PDF con texto) y las activa o
+desactiva. Solo rol `ADMIN`. El backend valida, reenvía a n8n con la `X-API-Key` y registra cada acción
+en `auditoria_base_conocimiento` (quién, qué, cuándo).
+
+| Endpoint | Qué hace | n8n |
+| --- | --- | --- |
+| `GET /admin/base-conocimiento/documentos` | Lista con estado (`procesando`, `listo`, `error`), fragmentos y quién lo subió | F · `GET /clias/documentos` |
+| `POST /admin/base-conocimiento/documentos` (multipart) | `archivo` (PDF ≤ 30 MB), `titulo`, `fuente`, `anio`, `tipo`, `nivelAutoridad` (1–4), `url`, `confirmaValidacion=true`. Responde 202 | E · `POST /clias/documentos` |
+| `POST /admin/base-conocimiento/documentos/activo` | `{archivo, activo}`: desactivado, el chat no lo usa (se conserva) | F · `POST /clias/documentos/activo` |
+| `GET /admin/base-conocimiento/historial` | Últimas 100 acciones del panel | — |
+
+El nombre del archivo se normaliza (sin tildes ni espacios). Respuestas: 400 si faltan datos o no es un
+PDF, 409 si el mismo contenido ya está cargado con otro nombre, 400 si n8n no puede extraer texto (PDF
+escaneado) y 503 si n8n no responde. La URL de n8n se deriva de `CHATBOT_URL`; para otra, usar
+`CHATBOT_DOCUMENTOS_URL`. Requiere la migración `0012` de clias-rag y los workflows E y F publicados.
+
 ## Relación con el resto de CLIAS
 
 ```

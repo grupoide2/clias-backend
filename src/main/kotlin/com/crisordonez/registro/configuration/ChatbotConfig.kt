@@ -14,22 +14,34 @@ import java.time.Duration
  */
 data class ChatbotProperties(
     val url: String,
-    val apiKey: String
+    val apiKey: String,
+    /** Webhooks de documentos del panel (workflows E y F). Vacío: se deriva de [url]. */
+    private val documentosUrlConfigurada: String = ""
 ) {
     val configurado: Boolean
         get() = url.isNotBlank() && apiKey.isNotBlank()
+
+    /** …/webhook/clias/documentos: misma base que el chat salvo que se configure otra. */
+    val documentosUrl: String
+        get() = documentosUrlConfigurada.ifBlank {
+            if (url.endsWith("/clias/chat")) url.removeSuffix("/clias/chat") + "/clias/documentos" else ""
+        }
+
+    val documentosConfigurado: Boolean
+        get() = documentosUrl.isNotBlank() && apiKey.isNotBlank()
 }
 
 @Configuration
 class ChatbotConfig(
     @Value("\${app.chatbot.url:}") private val url: String,
     @Value("\${app.chatbot.api-key:}") private val apiKey: String,
+    @Value("\${app.chatbot.documentos-url:}") private val documentosUrl: String,
     @Value("\${app.chatbot.connect-timeout:5s}") private val connectTimeout: Duration,
     @Value("\${app.chatbot.read-timeout:90s}") private val readTimeout: Duration
 ) {
 
     @Bean
-    fun chatbotProperties(): ChatbotProperties = ChatbotProperties(url.trim(), apiKey.trim())
+    fun chatbotProperties(): ChatbotProperties = ChatbotProperties(url.trim(), apiKey.trim(), documentosUrl.trim())
 
     /**
      * Cliente HTTP/1.1 (HttpURLConnection). No se usa el HttpClient del JDK: por defecto intenta
