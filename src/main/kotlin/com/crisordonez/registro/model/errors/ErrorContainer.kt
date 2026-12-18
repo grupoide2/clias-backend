@@ -9,3 +9,5 @@ class ConflictException(override val message: String) : AppException(httpStatus 
 class BadRequestException(override val message: String) : AppException(httpStatus = HttpStatus.BAD_REQUEST, message)
 
 class UnauthozionatedException(override val message: String) : AppException(httpStatus = HttpStatus.UNAUTHORIZED, message)
+
+class ServicioNoDisponibleException(override val message: String) : AppException(httpStatus = HttpStatus.SERVICE_UNAVAILABLE, message)

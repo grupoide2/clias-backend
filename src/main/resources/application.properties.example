@@ -1,4 +1,8 @@
 server.port=9001
+# Variables locales (CHATBOT_URL, CHATBOT_API_KEY, SPRING_DATASOURCE_URL…) desde .env en la raíz del
+# proyecto al correr con el IDE o mvnw. Opcional: en el servidor el .env no entra en la imagen y
+# docker compose pasa las variables de entorno, que tienen prioridad.
+spring.config.import=optional:file:.env[.properties]
 
 # --- Base de datos (completar con valores propios; NO versionar el archivo real) ---
 spring.datasource.url=${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5433/postgres}
@@ -27,6 +31,14 @@ spring.servlet.multipart.max-request-size=60MB
 
 # --- Recursos multimedia subidos por el admin ---
 app.recursos.dir=storage/recursos
+
+# --- Chatbot RAG (workflow "CLIAS | C Chat API" de n8n) ---
+# URL del webhook y clave X-API-Key (credencial "CLIAS Chat API key" en n8n). Sin ellas el endpoint
+# POST /sesion-chat/chatbot/{id}/mensaje responde 503. read-timeout: 90s con GPU; en local con CPU, 300s.
+app.chatbot.url=${CHATBOT_URL:http://localhost:5678/webhook/clias/chat}
+app.chatbot.api-key=${CHATBOT_API_KEY:}
+app.chatbot.connect-timeout=${CHATBOT_CONNECT_TIMEOUT:5s}
+app.chatbot.read-timeout=${CHATBOT_READ_TIMEOUT:90s}
 
 server.servlet.encoding.charset=utf-8
 server.servlet.encoding.enabled=true

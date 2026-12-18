@@ -56,3 +56,6 @@ src/main/resources/serviceAccount*.json
 
 # Salida de herramientas locales
 graphify-out/
+
+### Secretos del servidor (CHATBOT_API_KEY, etc.) ###
+.env
